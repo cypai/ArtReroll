@@ -12,7 +12,6 @@ namespace ArtReroll
     [StaticConstructorOnStartup]
     static class HarmonyPatches
     {
-
         static HarmonyPatches()
         {
             Harmony harmony = new Harmony("com.pipai.artreroll");
@@ -58,12 +57,20 @@ namespace ArtReroll
                 {
                     FloatMenuOption option = new FloatMenuOption(pawn.Name.ToStringShort, delegate
                     {
-                        var traverse = Traverse.Create(art.TaleRef);
-                        var taleDef = traverse.Field("tale").GetValue<Tale>().def;
+                        if (art is CompStatue)
+                        {
+                            InitializeArt(art, null, pawn);
+                            return;
+                        }
+                        if (art?.TaleRef == null)
+                        {
+                            return;
+                        }
+                        Tale currentTale = Traverse.Create(art.TaleRef).Field("tale").GetValue<Tale>();
                         var tales = Find.TaleManager.AllTalesListForReading
-                            .Where(it => it.Concerns(pawn) && it.def.defName == taleDef.defName);
+                            .Where(it => it.Concerns(pawn) && (currentTale == null || it.def.defName == currentTale.def.defName));
                         var selected = tales.RandomElementByWeightWithFallback(it => it.InterestLevel + (1 / (1 + it.Uses)));
-                        InitializeArt(art, selected);
+                        InitializeArt(art, selected, pawn);
                     });
                     options.Add(option);
                 }
@@ -97,7 +104,7 @@ namespace ArtReroll
                     {
                         var tales = Find.TaleManager.AllTalesListForReading.Where(it => it.Concerns(pawn));
                         var selected = tales.RandomElementByWeightWithFallback(it => it.InterestLevel + (1 / (1 + it.Uses)));
-                        InitializeArt(art, selected);
+                        InitializeArt(art, selected, pawn);
                     });
                     options.Add(option);
                 }
@@ -108,8 +115,21 @@ namespace ArtReroll
         /// <summary>
         /// A reimplementation of CompArt.InitializeArt() for specific tales.
         /// </summary>
-        private static void InitializeArt(CompArt comp, Tale tale)
+        private static void InitializeArt(CompArt comp, Tale tale, Pawn pawn = null)
         {
+            if (comp is CompStatue statue)
+            {
+                Pawn target = pawn ?? tale?.DominantPawn;
+                if (target != null && target.RaceProps != null && target.RaceProps.Humanlike && statue.parent != null)
+                {
+                    SwitchStatuePawn(statue, target);
+                }
+                else
+                {
+                    RerollStatue(statue, rerollDescription: true);
+                }
+                return;
+            }
             if (comp.TaleRef != null)
             {
                 comp.TaleRef.ReferenceDestroyed();
@@ -127,22 +147,71 @@ namespace ArtReroll
             var traverse = Traverse.Create(comp);
             traverse.Field("taleRef").SetValue(taleRef);
             traverse.Field("titleInt").SetValue(new TaggedString(traverse.Method("GenerateTitle", new object[] { ArtGenerationContext.Colony }).GetValue<string>()));
+            InvalidateArtCache();
+        }
+
+        private static void SwitchStatuePawn(CompStatue statue, Pawn pawn)
+        {
+            var traverse = Traverse.Create(statue);
+            traverse.Method("CreateSnapshotOfPawn", new object[] { pawn }).GetValue();
+            traverse.Method("InitFakePawn", new object[0]).GetValue();
+            traverse.Field("descriptionSeed").SetValue(Rand.Int);
+            traverse.Field("titleInt").SetValue(new TaggedString(traverse.Method("GenerateTitle", new object[] { ArtGenerationContext.Colony }).GetValue<string>()));
+            InvalidateArtCache();
+        }
+
+        private static void InvalidateArtCache()
+        {
+            Traverse.Create(typeof(ITab_Art)).Field("cachedImageSource").SetValue(null);
         }
 
         private static void ReinitializeArt(CompArt comp)
         {
-            var traverseComp = Traverse.Create(comp);
-            var traverseTaleRef = Traverse.Create(comp.TaleRef);
-            traverseComp.Field("titleInt").SetValue(null);
+            if (comp == null)
+            {
+                return;
+            }
+            if (comp is CompStatue statue)
+            {
+                RerollStatue(statue, rerollDescription: true);
+                return;
+            }
+            Traverse.Create(comp).Field("titleInt").SetValue(null);
             comp.InitializeArt(ArtGenerationContext.Colony);
+            InvalidateArtCache();
         }
 
         private static void InitTitle(CompArt comp)
         {
+            if (comp == null)
+            {
+                return;
+            }
+            if (comp is CompStatue statue)
+            {
+                RerollStatue(statue, rerollDescription: false);
+                return;
+            }
+            if (comp.TaleRef == null)
+            {
+                return;
+            }
             var traverseComp = Traverse.Create(comp);
             var traverseTaleRef = Traverse.Create(comp.TaleRef);
             traverseTaleRef.Field("seed").SetValue(traverseTaleRef.Field("seed").GetValue<int>() + 1);
             traverseComp.Field("titleInt").SetValue(new TaggedString(traverseComp.Method("GenerateTitle", new object[] { ArtGenerationContext.Colony }).GetValue<string>()));
+            InvalidateArtCache();
+        }
+
+        private static void RerollStatue(CompStatue statue, bool rerollDescription)
+        {
+            var traverse = Traverse.Create(statue);
+            traverse.Field("titleInt").SetValue(new TaggedString(traverse.Method("GenerateTitle", new object[] { ArtGenerationContext.Colony }).GetValue<string>()));
+            if (rerollDescription)
+            {
+                traverse.Field("descriptionSeed").SetValue(Rand.Int);
+            }
+            InvalidateArtCache();
         }
     }
 }
